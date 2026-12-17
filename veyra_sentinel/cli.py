@@ -12,6 +12,8 @@ from . import PROJECT_STATUS, __version__
 from .core import (
     SentinelError,
     audit_ssh_config,
+    audit_local_accounts,
+    audit_fail2ban,
     auth_event_check,
     collect_auth_events,
     collect_listeners,
@@ -49,7 +51,7 @@ def _print_ports() -> int:
 
 
 def _run_doctor(as_json: bool = False) -> int:
-    checks = system_checks() + audit_ssh_config()
+    checks = system_checks() + audit_ssh_config() + audit_local_accounts() + audit_fail2ban()
     events = collect_auth_events()
     checks.append(auth_event_check(events))
     listeners, error = collect_listeners()
@@ -113,10 +115,12 @@ def interactive_menu() -> int:
         "2": ("Listening ports", _print_ports),
         "3": ("SSH configuration audit", lambda: _print_checks(audit_ssh_config()) or 0),
         "4": ("Authentication log summary", lambda: _run_log_audit(False)),
-        "5": ("Save file-integrity baseline", lambda: print(f"Saved: {save_baseline()}") or 0),
-        "6": ("Compare file-integrity baseline", lambda: _show_baseline()),
-        "7": ("Export JSON report", lambda: print(f"Saved: {export_json_report()}") or 0),
-        "8": ("Export HTML report", lambda: print(f"Saved: {export_html_report()}") or 0),
+        "5": ("Local account audit", lambda: _print_checks(audit_local_accounts()) or 0),
+        "6": ("Fail2ban status audit", lambda: _print_checks(audit_fail2ban()) or 0),
+        "7": ("Save file-integrity baseline", lambda: print(f"Saved: {save_baseline()}") or 0),
+        "8": ("Compare file-integrity baseline", lambda: _show_baseline()),
+        "9": ("Export JSON report", lambda: print(f"Saved: {export_json_report()}") or 0),
+        "10": ("Export HTML report", lambda: print(f"Saved: {export_html_report()}") or 0),
     }
     while True:
         print("\n=== VEYRA SENTINEL ===")
@@ -159,6 +163,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--doctor-json", action="store_true", help="Print security checks as JSON.")
     parser.add_argument("--ports", action="store_true", help="List local listening TCP/UDP sockets.")
     parser.add_argument("--ssh-audit", action="store_true", help="Audit effective OpenSSH server settings.")
+    parser.add_argument("--account-audit", action="store_true", help="Audit local account metadata without printing usernames.")
+    parser.add_argument("--fail2ban-audit", action="store_true", help="Check whether Fail2ban responds and has active jails.")
     parser.add_argument("--log-audit", action="store_true", help="Summarize recent authentication failure events.")
     parser.add_argument("--log-audit-json", action="store_true", help="Print authentication event summary as JSON.")
     parser.add_argument("--export-json", nargs="?", const="", metavar="PATH", help="Export a privacy-minimized JSON report.")
@@ -187,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
             return _print_ports()
         if args.ssh_audit:
             _print_checks(audit_ssh_config())
+            return 0
+        if args.account_audit:
+            _print_checks(audit_local_accounts())
+            return 0
+        if args.fail2ban_audit:
+            _print_checks(audit_fail2ban())
             return 0
         if args.log_audit:
             return _run_log_audit(False)

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 — Account & Brute-Force Protection Audit
+
+- Added local account metadata audit with aggregate-only output.
+- Detects additional UID 0 accounts as a high-priority review item.
+- Added read-only Fail2ban health and active-jail check.
+- Integrated new checks into the security doctor and JSON/HTML reports.
+- Added `--account-audit` and `--fail2ban-audit` CLI commands.
+- Expanded the interactive menu and updated installation paths.
+- No third-party Python runtime dependencies added.
+
 ## 1.0.0 — Initial Release
 
 - Added read-only Linux system security checks.

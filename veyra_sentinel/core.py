@@ -291,6 +291,105 @@ def collect_listeners() -> tuple[list[dict[str, str]], str | None]:
     return parse_listeners(result.stdout), None
 
 
+
+def audit_local_accounts(passwd_path: str | Path = "/etc/passwd") -> list[dict[str, str]]:
+    """Audit local account metadata without exposing account names.
+
+    Only aggregate counts are returned. The password field in /etc/passwd is
+    never read into report output and no account names are included.
+    """
+    target = Path(passwd_path)
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        return [make_check("accounts.passwd", "Local account database", "INFO",
+                           f"Could not inspect the local account database ({type(exc).__name__}).")]
+
+    uid_zero = 0
+    root_present = False
+    interactive_regular = 0
+    malformed = 0
+    non_interactive = {"", "/sbin/nologin", "/usr/sbin/nologin", "/bin/false", "/usr/bin/false"}
+
+    for line in lines:
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(":")
+        if len(fields) != 7:
+            malformed += 1
+            continue
+        account_name, _password_marker, uid_text, _gid_text, _gecos, _home, shell = fields
+        try:
+            uid = int(uid_text)
+        except ValueError:
+            malformed += 1
+            continue
+        if account_name == "root":
+            root_present = True
+        if uid == 0:
+            uid_zero += 1
+        if uid >= 1000 and shell not in non_interactive:
+            interactive_regular += 1
+
+    checks: list[dict[str, str]] = []
+    if not root_present:
+        checks.append(make_check("accounts.root_present", "Root account", "WARN",
+                                 "No root entry was found in the inspected account database."))
+    else:
+        checks.append(make_check("accounts.root_present", "Root account", "OK",
+                                 "A root account entry is present."))
+
+    if uid_zero > 1:
+        checks.append(make_check("accounts.uid_zero", "UID 0 accounts", "FAIL",
+                                 f"Found {uid_zero} accounts with UID 0. Review root-equivalent accounts."))
+    elif uid_zero == 1:
+        checks.append(make_check("accounts.uid_zero", "UID 0 accounts", "OK",
+                                 "Exactly one account has UID 0."))
+    else:
+        checks.append(make_check("accounts.uid_zero", "UID 0 accounts", "WARN",
+                                 "No account with UID 0 was found."))
+
+    checks.append(make_check(
+        "accounts.interactive", "Interactive local accounts", "INFO",
+        f"Found {interactive_regular} regular-UID accounts with interactive shells; verify that each is expected."
+    ))
+    if malformed:
+        checks.append(make_check("accounts.passwd_format", "Account database format", "WARN",
+                                 f"Skipped {malformed} malformed account database entr(y/ies)."))
+    else:
+        checks.append(make_check("accounts.passwd_format", "Account database format", "OK",
+                                 "All non-comment account database entries had the expected field count and numeric UID."))
+    return checks
+
+
+def audit_fail2ban() -> list[dict[str, str]]:
+    """Check whether Fail2ban responds and reports active jails; do not modify it."""
+    ping = run_command(["fail2ban-client", "ping"], timeout=4.0)
+    if ping is None:
+        return [make_check("protection.fail2ban", "Fail2ban", "INFO",
+                           "fail2ban-client is unavailable; brute-force protection was not verified.")]
+    if ping.returncode != 0:
+        return [make_check("protection.fail2ban", "Fail2ban", "WARN",
+                           "fail2ban-client is installed but the service did not respond successfully.")]
+
+    status = run_command(["fail2ban-client", "status"], timeout=4.0)
+    if status is None or status.returncode != 0:
+        return [make_check("protection.fail2ban", "Fail2ban", "WARN",
+                           "Fail2ban responded to ping, but its status could not be read.")]
+
+    match = re.search(r"number\s+of\s+jail\s*:\s*(\d+)", status.stdout, re.IGNORECASE)
+    if not match:
+        return [make_check("protection.fail2ban", "Fail2ban", "INFO",
+                           "Fail2ban is responding, but the active jail count could not be parsed.")]
+    jail_count = int(match.group(1))
+    if jail_count > 0:
+        detail = f"Fail2ban is responding with {jail_count} active jail(s). This does not guarantee all relevant services are protected."
+        state = "OK"
+    else:
+        detail = "Fail2ban is responding but reports no active jails."
+        state = "WARN"
+    return [make_check("protection.fail2ban", "Fail2ban", state, detail)]
+
 def system_checks() -> list[dict[str, str]]:
     checks = [
         check_sysctl("kernel.randomize_va_space", {"2"}, "Address-space randomization is fully enabled.", "A value of 2 is recommended."),
@@ -319,7 +418,7 @@ def summarize_checks(checks: Iterable[dict[str, str]]) -> dict[str, int | str]:
 
 def build_report() -> dict[str, Any]:
     system = collect_system_info()
-    checks = system_checks() + audit_ssh_config()
+    checks = system_checks() + audit_ssh_config() + audit_local_accounts() + audit_fail2ban()
     auth_events = collect_auth_events()
     checks.append(auth_event_check(auth_events))
     listeners, listener_error = collect_listeners()
@@ -333,7 +432,7 @@ def build_report() -> dict[str, Any]:
         ))
     return {
         "schema_version": 1,
-        "application": {"name": "Veyra Sentinel", "version": "1.0.0"},
+        "application": {"name": "Veyra Sentinel", "version": "1.1.0"},
         "collected_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "system": system,
         "summary": summarize_checks(checks),

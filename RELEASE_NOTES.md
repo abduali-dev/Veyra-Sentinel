@@ -1,13 +1,18 @@
-# Changelog
+# Veyra Sentinel 1.1.0 — Account & Brute-Force Protection Audit
 
-## 1.0.0 — Initial Release
+## What's New
+- Local account metadata audit with aggregate-only output.
+- Detection of multiple UID 0 accounts.
+- Read-only Fail2ban status and active-jail checks.
+- New `--account-audit` and `--fail2ban-audit` commands.
+- Security Doctor and JSON/HTML reports include the new checks.
+- Updated interactive menu and versioned installer.
 
-- Added read-only Linux system security checks.
-- Added effective OpenSSH configuration audit via `sshd -T`.
-- Added privacy-minimized authentication failure summaries.
-- Added listening TCP/UDP socket audit with bind-scope classification.
-- Added local file-integrity baselines using SHA-256 and metadata only.
-- Added JSON and HTML security reports.
-- Added CLI and lightweight interactive menu.
-- Added current-user installer and uninstaller.
-- Added unit tests and GitHub Actions CI workflow.
+## Privacy
+- Account names are not included in audit results.
+- No raw authentication logs are exported.
+- Fail2ban configuration is never modified.
+- No telemetry or remote uploads.
+
+## Testing
+See the release build verification results.

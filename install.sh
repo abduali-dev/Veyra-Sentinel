@@ -4,7 +4,7 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PREFIX="${PREFIX:-$HOME/.local}"
 LIB_ROOT="$PREFIX/lib/veyra-sentinel"
-VERSION_DIR="$LIB_ROOT/1.0.0"
+VERSION_DIR="$LIB_ROOT/1.1.0"
 BIN_DIR="$PREFIX/bin"
 LAUNCHER="$BIN_DIR/veyra-sentinel"
 TMP_DIR=""
@@ -30,7 +30,7 @@ LAUNCHER
 chmod 755 "$TMP_DIR/veyra-sentinel"
 
 if [[ -d "$VERSION_DIR" ]]; then
-    BACKUP_DIR="$LIB_ROOT/.1.0.0.backup.$$"
+    BACKUP_DIR="$LIB_ROOT/.1.1.0.backup.$$"
     mv -- "$VERSION_DIR" "$BACKUP_DIR"
 fi
 mv -- "$TMP_DIR/veyra_sentinel" "$VERSION_DIR"
@@ -45,7 +45,7 @@ rm -rf -- "$TMP_DIR"
 TMP_DIR=""
 trap - EXIT
 
-printf 'Veyra Sentinel 1.0.0 installed: %s\n' "$LAUNCHER"
+printf 'Veyra Sentinel 1.1.0 installed: %s\n' "$LAUNCHER"
 printf 'Run it with: veyra-sentinel\n'
 case ":${PATH}:" in
     *":$BIN_DIR:"*) ;;

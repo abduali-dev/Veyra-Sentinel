@@ -12,10 +12,13 @@ from veyra_sentinel.core import (
     _bind_scope,
     _split_endpoint,
     audit_ssh_config,
+    audit_local_accounts,
+    audit_fail2ban,
     audit_sensitive_file,
     auth_event_check,
     compare_baseline,
     create_baseline_data,
+    build_report,
     export_html_report,
     export_json_report,
     parse_auth_log,
@@ -120,6 +123,118 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(summary["overall"], "FAIL")
 
 
+class AccountAuditTests(unittest.TestCase):
+    def test_single_root_account_is_ok_and_names_are_not_disclosed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            passwd = Path(temp) / "passwd"
+            passwd.write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+                "operator:x:1000:1000:Operator:/home/operator:/bin/bash\n"
+                "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
+            )
+            checks = audit_local_accounts(passwd)
+            rendered = json.dumps(checks)
+            self.assertNotIn("operator", rendered)
+            self.assertNotIn("root:x", rendered)
+            uid_check = next(item for item in checks if item["id"] == "accounts.uid_zero")
+            self.assertEqual(uid_check["status"], "OK")
+            interactive = next(item for item in checks if item["id"] == "accounts.interactive")
+            self.assertIn("Found 1", interactive["details"])
+
+    def test_duplicate_uid_zero_is_fail(self):
+        with tempfile.TemporaryDirectory() as temp:
+            passwd = Path(temp) / "passwd"
+            passwd.write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+                "backup:x:0:0:backup:/root:/bin/sh\n"
+            )
+            checks = audit_local_accounts(passwd)
+            uid_check = next(item for item in checks if item["id"] == "accounts.uid_zero")
+            self.assertEqual(uid_check["status"], "FAIL")
+            self.assertNotIn("backup", json.dumps(checks))
+
+    def test_only_nonzero_uid_without_root_warns(self):
+        with tempfile.TemporaryDirectory() as temp:
+            passwd = Path(temp) / "passwd"
+            passwd.write_text("service:x:100:100:Service:/srv/service:/usr/sbin/nologin\n")
+            checks = audit_local_accounts(passwd)
+            self.assertEqual(next(x for x in checks if x["id"] == "accounts.root_present")["status"], "WARN")
+            self.assertEqual(next(x for x in checks if x["id"] == "accounts.uid_zero")["status"], "WARN")
+
+    def test_noninteractive_accounts_are_not_counted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            passwd = Path(temp) / "passwd"
+            passwd.write_text(
+                "root:x:0:0:root:/root:/bin/bash\n"
+                "daemon:x:1001:1001:Daemon:/nonexistent:/usr/sbin/nologin\n"
+                "falseuser:x:1002:1002:False:/nonexistent:/bin/false\n"
+            )
+            checks = audit_local_accounts(passwd)
+            interactive = next(x for x in checks if x["id"] == "accounts.interactive")
+            self.assertIn("Found 0", interactive["details"])
+
+    def test_missing_passwd_is_info(self):
+        with tempfile.TemporaryDirectory() as temp:
+            checks = audit_local_accounts(Path(temp) / "missing")
+            self.assertEqual(checks[0]["status"], "INFO")
+
+    def test_malformed_passwd_entry_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            passwd = Path(temp) / "passwd"
+            passwd.write_text("root:x:0:0:root:/root:/bin/bash\nbad:entry\n")
+            checks = audit_local_accounts(passwd)
+            format_check = next(item for item in checks if item["id"] == "accounts.passwd_format")
+            self.assertEqual(format_check["status"], "WARN")
+
+
+class Fail2banAuditTests(unittest.TestCase):
+    @patch("veyra_sentinel.core.run_command", return_value=None)
+    def test_fail2ban_missing_is_info(self, _mocked):
+        checks = audit_fail2ban()
+        self.assertEqual(checks[0]["status"], "INFO")
+
+    @patch("veyra_sentinel.core.run_command")
+    def test_fail2ban_ping_failure_is_warn(self, mocked):
+        mocked.return_value = CompletedProcess([], 1, "", "connection failed")
+        checks = audit_fail2ban()
+        self.assertEqual(checks[0]["status"], "WARN")
+        self.assertEqual(mocked.call_count, 1)
+
+    @patch("veyra_sentinel.core.run_command")
+    def test_fail2ban_active_jails_is_ok(self, mocked):
+        mocked.side_effect = [
+            CompletedProcess([], 0, "Server replied: pong", ""),
+            CompletedProcess([], 0, "Status\n|- Number of jail: 2\n`- Jail list: sshd, recidive", ""),
+        ]
+        checks = audit_fail2ban()
+        self.assertEqual(checks[0]["status"], "OK")
+        self.assertIn("2 active jail", checks[0]["details"])
+
+    @patch("veyra_sentinel.core.run_command")
+    def test_fail2ban_zero_jails_is_warn(self, mocked):
+        mocked.side_effect = [
+            CompletedProcess([], 0, "Server replied: pong", ""),
+            CompletedProcess([], 0, "Status\n|- Number of jail: 0", ""),
+        ]
+        self.assertEqual(audit_fail2ban()[0]["status"], "WARN")
+
+    @patch("veyra_sentinel.core.run_command")
+    def test_fail2ban_status_command_failure_is_warn(self, mocked):
+        mocked.side_effect = [
+            CompletedProcess([], 0, "Server replied: pong", ""),
+            CompletedProcess([], 1, "", "permission denied"),
+        ]
+        self.assertEqual(audit_fail2ban()[0]["status"], "WARN")
+
+    @patch("veyra_sentinel.core.run_command")
+    def test_fail2ban_unparseable_status_is_info(self, mocked):
+        mocked.side_effect = [
+            CompletedProcess([], 0, "Server replied: pong", ""),
+            CompletedProcess([], 0, "Unknown status output", ""),
+        ]
+        self.assertEqual(audit_fail2ban()[0]["status"], "INFO")
+
+
 class StorageTests(unittest.TestCase):
     def test_private_text_permissions(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -184,6 +299,20 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(SentinelError):
                 compare_baseline(Path(temp) / "missing.json")
 
+    @patch("veyra_sentinel.core.collect_system_info", return_value={"os": "Test Linux", "architecture": "x86_64", "kernel": "test"})
+    @patch("veyra_sentinel.core.system_checks", return_value=[])
+    @patch("veyra_sentinel.core.audit_ssh_config", return_value=[])
+    @patch("veyra_sentinel.core.audit_local_accounts", return_value=[{"id": "accounts.uid_zero", "title": "UID 0 accounts", "status": "OK", "details": "Exactly one account has UID 0."}])
+    @patch("veyra_sentinel.core.audit_fail2ban", return_value=[{"id": "protection.fail2ban", "title": "Fail2ban", "status": "INFO", "details": "Not installed."}])
+    @patch("veyra_sentinel.core.collect_auth_events", return_value={"source": "unavailable", "total_auth_failures": 0})
+    @patch("veyra_sentinel.core.collect_listeners", return_value=([], None))
+    def test_report_includes_account_and_fail2ban_checks(self, *_mocks):
+        report = build_report()
+        check_ids = {item["id"] for item in report["checks"]}
+        self.assertIn("accounts.uid_zero", check_ids)
+        self.assertIn("protection.fail2ban", check_ids)
+        self.assertEqual(report["application"]["version"], "1.1.0")
+
     @patch("veyra_sentinel.core.build_report")
     def test_json_export(self, mocked):
         mocked.return_value = {"schema_version": 1, "summary": {"overall": "OK"}, "checks": []}
@@ -209,6 +338,10 @@ class StorageTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_package_version(self):
+        from veyra_sentinel import __version__
+        self.assertEqual(__version__, "1.1.0")
+
     def test_version(self):
         with self.assertRaises(SystemExit) as ctx:
             main(["--version"])
@@ -226,6 +359,16 @@ class CliTests(unittest.TestCase):
     @patch("veyra_sentinel.cli._print_ports", return_value=0)
     def test_ports_dispatch(self, mocked):
         self.assertEqual(main(["--ports"]), 0)
+        mocked.assert_called_once()
+
+    @patch("veyra_sentinel.cli._print_checks")
+    def test_account_audit_dispatch(self, mocked):
+        self.assertEqual(main(["--account-audit"]), 0)
+        mocked.assert_called_once()
+
+    @patch("veyra_sentinel.cli._print_checks")
+    def test_fail2ban_audit_dispatch(self, mocked):
+        self.assertEqual(main(["--fail2ban-audit"]), 0)
         mocked.assert_called_once()
 
     @patch("veyra_sentinel.cli._run_log_audit", return_value=0)
